@@ -7,24 +7,15 @@
     "default_popup": "popup.html",
     "default_icon": "assets/icon.png"
   },
-  "declarative_net_request": {
-    "rule_resources": [
-      {
-        "id": "ruleset",
-        "enabled": true,
-        "path": "./rules.json"
-      }
-    ]
-  },
   "web_accessible_resources": [
     {
       "resources": ["locked.html"],
-      "matches": ["*://gemini.google.com/*"]
+      "matches": ["*://*/*"]
     }
   ],
   "permissions": [
     "declarativeNetRequest",
     "declarativeNetRequestWithHostAccess"
   ],
-  "host_permissions": ["*://gemini.google.com/*"]
+  "host_permissions": ["*://*/*"]
 }

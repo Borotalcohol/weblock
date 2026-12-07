@@ -1,7 +1,7 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { Hourglass, Plus, X } from "lucide-react";
 import "../styles/tailwind.css";
-import { Plus, X } from "lucide-react";
 
 const Popup = () => {
   const DAYS = [
@@ -15,26 +15,101 @@ const Popup = () => {
   ];
 
   const [selected, setSelected] = useState("mon");
-  const [lockedUrls, setLockedUrls] = useState<string[]>([
-    "gemini.google.com",
-    "chatgpt.com",
-    "claude.ai",
-  ]);
   const [newUrl, setNewUrl] = useState<string>("");
   const [lockStartTime, setLockStartTime] = useState<string>("00:00:00");
   const [lockEndTime, setLockEndTime] = useState<string>("23:59:59");
 
+  const [currentRules, setCurrentRules] = useState<
+    chrome.declarativeNetRequest.Rule[]
+  >([]);
+
+  const [loading, setLoading] = useState(false);
+
   const handleAddURL = (url: string) => {
     if (!url || url.length === 0) return;
 
-    setLockedUrls((current) => [...current, url]);
+    // Find the maximum id present in current rules
+    const maxId = currentRules.reduce(
+      (max: number, rule: chrome.declarativeNetRequest.Rule) =>
+        rule.id > max ? rule.id : max,
+      0,
+    );
+
+    const rule = {
+      id: maxId + 1,
+      priority: 1,
+      action: {
+        type: "redirect",
+        redirect: {
+          extensionPath: "/locked.html",
+        },
+      },
+      condition: {
+        urlFilter: `||${url}`,
+        resourceTypes: ["main_frame"],
+      },
+    } as chrome.declarativeNetRequest.Rule;
+
+    console.log("New Rule: ", rule);
+
+    setLoading(true);
+    chrome.declarativeNetRequest
+      .updateDynamicRules({
+        removeRuleIds: [],
+        addRules: [rule],
+      })
+      .then(() => {
+        console.log("Succeded update dynamic rules request, fetching rules...");
+        return fetchCurrentRules();
+      })
+      .then((rules) => {
+        console.log("New Dynamic Rules: ", rules);
+        setCurrentRules(rules);
+      })
+      .catch((err) => {
+        console.error("Error updating dynamic rules: ", err);
+      })
+      .finally(() => {
+        setLoading(false);
+      });
+
     setNewUrl("");
   };
 
   const handleRemoveURL = (url: string) => {
-    let newUrls = lockedUrls.filter((u) => u !== url);
-    setLockedUrls(newUrls);
+    // Find rule to be removed using url
+    const rule: chrome.declarativeNetRequest.Rule | undefined =
+      currentRules.find((rule) => rule.condition.urlFilter?.slice(2) === url);
+    if (!rule) return;
+
+    chrome.declarativeNetRequest
+      .updateDynamicRules({
+        removeRuleIds: [rule.id],
+        addRules: [],
+      })
+      .then(() => {
+        console.log("Successfully removed rule");
+        return fetchCurrentRules();
+      })
+      .then((rules) => {
+        console.log("New Dynamic Rules: ", rules);
+        setCurrentRules(rules);
+      })
+      .catch((err) => console.error("Error removing rule: ", err));
   };
+
+  const fetchCurrentRules = async (): Promise<
+    chrome.declarativeNetRequest.Rule[]
+  > => {
+    return chrome.declarativeNetRequest.getDynamicRules();
+  };
+
+  useEffect(() => {
+    fetchCurrentRules().then((rules) => {
+      console.log("Current Dynamic Rules: ", rules);
+      setCurrentRules(rules);
+    });
+  }, []);
 
   return (
     <div className="w-full">
@@ -44,7 +119,7 @@ const Popup = () => {
           <label className="text-md p-0 m-0">URLs</label>
           <div className="flex items-center gap-2">
             <input
-              type="text"
+              type="url"
               className="w-full text-black px-3 py-2 rounded-md h-10"
               placeholder="Enter URL here..."
               value={newUrl}
@@ -53,13 +128,21 @@ const Popup = () => {
             <button
               type="button"
               className="bg-white w-10 h-10 flex items-center justify-center rounded-md"
-              onClick={() => handleAddURL(newUrl)}
+              onClick={loading ? () => {} : () => handleAddURL(newUrl)}
+              disabled={loading}
             >
-              <Plus className="w-4 h-4 text-black" />
+              {loading ? (
+                <Hourglass className="w-4 h-4 text-black" />
+              ) : (
+                <Plus className="w-4 h-4 text-black" />
+              )}
             </button>
           </div>
           <div className="flex items-center gap-2 flex-wrap mt-2">
-            {lockedUrls.map((url, i) => {
+            {currentRules.map((rule, i) => {
+              if (!rule.condition || !rule.condition.urlFilter) return <></>;
+              const url = rule.condition.urlFilter.slice(2);
+
               return (
                 <div
                   key={`url-${i}`}

@@ -42,7 +42,6 @@ module.exports = (env, argv) => {
           { from: "src/manifest.json", to: "manifest.json" },
           { from: "src/assets", to: "assets" },
           { from: "src/locked.html", to: "locked.html" },
-          { from: "src/rules.json", to: "rules.json" },
         ],
       }),
     ],
