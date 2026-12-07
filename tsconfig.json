@@ -1,12 +1,13 @@
 {
   "compilerOptions": {
-    "lib": ["dom", "es2015"],
+    "lib": ["dom", "es2018"],
     "module": "esnext",
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "noUncheckedSideEffectImports": false,
-    "jsx": "react"
+    "jsx": "react",
+    "types": ["chrome"]
   },
   "include": ["src/**/*"]
 }
