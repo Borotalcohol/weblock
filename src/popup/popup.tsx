@@ -3,23 +3,46 @@ import { createRoot } from "react-dom/client";
 import { Hourglass, Plus, X } from "lucide-react";
 import "../styles/tailwind.css";
 
+// We would typically perform a check like endTime > startTime,
+// to make sure the end time is after the start one.
+// However, this would mean allowing a single slot of blocked time per day,
+// while my current usage goal is to block websites OUTSIDE working hours
+// (e.g. block websites from 00:00 to 08:00 and from 18:00 to 23:59)
+// For this reason we will drop that check and work out that specific situation.
+type Interval = {
+  startTime: string;
+  endTime: string;
+};
+
+type WeekDay = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+const WEEKDAYS: WeekDay[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+type BlockIntervals = { [key in WeekDay]: Interval };
+
+type TimedRules = {
+  rules: chrome.declarativeNetRequest.Rule[];
+  blockIntervals: BlockIntervals;
+};
+
 const Popup = () => {
-  const DAYS = [
-    { id: "mon", value: "M" },
-    { id: "tue", value: "T" },
-    { id: "wed", value: "W" },
-    { id: "thu", value: "T" },
-    { id: "fri", value: "F" },
-    { id: "sat", value: "S" },
-    { id: "sun", value: "S" },
-  ];
-
-  const [selected, setSelected] = useState("mon");
   const [newUrl, setNewUrl] = useState<string>("");
-  const [lockStartTime, setLockStartTime] = useState<string>("00:00:00");
-  const [lockEndTime, setLockEndTime] = useState<string>("23:59:59");
+  const [selectedWeekDay, setSelectedWeekDay] = useState<WeekDay>("mon");
+  const [blockIntervals, setBlockIntervals] = useState<BlockIntervals | null>(
+    null,
+  );
+  const [hasIntervalsPendingChanges, setHasIntervalsPendingChanges] =
+    useState(false);
 
-  const [currentRules, setCurrentRules] = useState<
+  // The set of rules that is persisted and synced in the browser storage.
+  // This means that rules stored here might NOT actually be active.
+  // Note: Storage rules will ALWAYS contain the last updates of rules and intervals,
+  // so that any mismatch between storage and active rules will simply be solved by
+  // adopting what is present in the storage.
+  const [storageRules, setStorageRules] = useState<TimedRules | null>(null);
+
+  // The set of active rules.
+  // These rules were created by calling `chrome.declarativeNetRequest.updateDynamicRules`.
+  const [activeRules, setActiveRules] = useState<
     chrome.declarativeNetRequest.Rule[]
   >([]);
 
@@ -28,12 +51,15 @@ const Popup = () => {
   const handleAddURL = (url: string) => {
     if (!url || url.length === 0) return;
 
-    // Find the maximum id present in current rules
-    const maxId = currentRules.reduce(
-      (max: number, rule: chrome.declarativeNetRequest.Rule) =>
-        rule.id > max ? rule.id : max,
-      0,
-    );
+    // Find the maximum id present in current storage rules
+    const maxId =
+      storageRules && storageRules.rules.length > 0
+        ? storageRules.rules.reduce(
+            (max: number, rule: chrome.declarativeNetRequest.Rule) =>
+              rule.id > max ? rule.id : max,
+            0,
+          )
+        : 0;
 
     const rule = {
       id: maxId + 1,
@@ -50,66 +76,183 @@ const Popup = () => {
       },
     } as chrome.declarativeNetRequest.Rule;
 
-    console.log("New Rule: ", rule);
-
+    const newRules = [...(storageRules?.rules ?? []), rule];
+    console.log("New Rules: ", newRules);
     setLoading(true);
-    chrome.declarativeNetRequest
-      .updateDynamicRules({
-        removeRuleIds: [],
-        addRules: [rule],
+
+    chrome.storage.local
+      .set({
+        timedRules: {
+          rules: newRules,
+          blockIntervals: storageRules?.blockIntervals,
+        },
       })
       .then(() => {
-        console.log("Succeded update dynamic rules request, fetching rules...");
-        return fetchCurrentRules();
+        console.log(
+          "Succesfully updated storage rules, fetching again to sync...",
+        );
+        return fetchStorageRules();
       })
-      .then((rules) => {
-        console.log("New Dynamic Rules: ", rules);
-        setCurrentRules(rules);
+      .then((res) => {
+        console.log(
+          "Got updated status of storage rules after creation: ",
+          res.timedRules,
+        );
+        if (res.timedRules) setStorageRules(res.timedRules);
       })
       .catch((err) => {
-        console.error("Error updating dynamic rules: ", err);
+        console.error("Error updating storage rules: ", err);
       })
       .finally(() => {
         setLoading(false);
       });
+
+    // setLoading(true);
+    // chrome.declarativeNetRequest
+    //   .updateDynamicRules({
+    //     removeRuleIds: [],
+    //     addRules: [rule],
+    //   })
+    //   .then(() => {
+    //     console.log("Succeded update dynamic rules request, fetching rules...");
+    //     return fetchCurrentRules();
+    //   })
+    //   .then((rules) => {
+    //     console.log("New Dynamic Rules: ", rules);
+    //     setCurrentRules(rules);
+    //   })
+    //   .catch((err) => {
+    //     console.error("Error updating dynamic rules: ", err);
+    //   })
+    //   .finally(() => {
+    //     setLoading(false);
+    //   });
 
     setNewUrl("");
   };
 
   const handleRemoveURL = (url: string) => {
     // Find rule to be removed using url
-    const rule: chrome.declarativeNetRequest.Rule | undefined =
-      currentRules.find((rule) => rule.condition.urlFilter?.slice(2) === url);
+    // const rule: chrome.declarativeNetRequest.Rule | undefined =
+    //   currentRules.find((rule) => rule.condition.urlFilter?.slice(2) === url);
+    // if (!rule) return;
+    // chrome.declarativeNetRequest
+    //   .updateDynamicRules({
+    //     removeRuleIds: [rule.id],
+    //     addRules: [],
+    //   })
+    //   .then(() => {
+    //     console.log("Successfully removed rule");
+    //     return fetchCurrentRules();
+    //   })
+    //   .then((rules) => {
+    //     console.log("New Dynamic Rules: ", rules);
+    //     setCurrentRules(rules);
+    //   })
+    //   .catch((err) => console.error("Error removing rule: ", err));
+
+    if (!storageRules) return;
+    const rule = storageRules?.rules.find(
+      (r) => r.condition.urlFilter?.slice(2) === url,
+    );
     if (!rule) return;
 
-    chrome.declarativeNetRequest
-      .updateDynamicRules({
-        removeRuleIds: [rule.id],
-        addRules: [],
-      })
-      .then(() => {
-        console.log("Successfully removed rule");
-        return fetchCurrentRules();
-      })
-      .then((rules) => {
-        console.log("New Dynamic Rules: ", rules);
-        setCurrentRules(rules);
-      })
-      .catch((err) => console.error("Error removing rule: ", err));
+    let newStorageRules = structuredClone(storageRules);
+    newStorageRules.rules = newStorageRules.rules.filter(
+      (r) => r.id !== rule.id,
+    );
+    setStorageRules(newStorageRules);
   };
 
-  const fetchCurrentRules = async (): Promise<
+  const handleBlockIntervalsChange = (
+    type: "start" | "end",
+    newValue: string,
+  ) => {
+    if (!blockIntervals) return;
+
+    let newBlockIntervals = structuredClone(blockIntervals);
+    let weekDayKey: keyof typeof newBlockIntervals = selectedWeekDay;
+
+    newBlockIntervals[weekDayKey].startTime =
+      type === "start" ? newValue : newBlockIntervals[weekDayKey].startTime;
+    newBlockIntervals[weekDayKey].endTime =
+      type === "end" ? newValue : newBlockIntervals[weekDayKey].endTime;
+
+    setBlockIntervals(newBlockIntervals);
+  };
+
+  const handleUpdateBlockTime = () => {
+    if (!blockIntervals || !storageRules) return;
+
+    const newBlockIntervals = structuredClone(blockIntervals);
+    const currStorageRules = structuredClone(storageRules);
+    setStorageRules({ ...currStorageRules, blockIntervals: newBlockIntervals });
+    setHasIntervalsPendingChanges(false);
+  };
+
+  const fetchStorageRules = async (): Promise<{
+    timedRules: TimedRules | null;
+  }> => {
+    return chrome.storage.local.get("timedRules");
+  };
+
+  const fetchActiveRules = async (): Promise<
     chrome.declarativeNetRequest.Rule[]
   > => {
     return chrome.declarativeNetRequest.getDynamicRules();
   };
 
   useEffect(() => {
-    fetchCurrentRules().then((rules) => {
-      console.log("Current Dynamic Rules: ", rules);
-      setCurrentRules(rules);
+    // Fetch storage rules and update state
+    fetchStorageRules().then((res) => {
+      if (!res || Object.keys(res).length === 0 || !res.timedRules) {
+        console.log(
+          "No rules were found in the storage, setting the default block intervals with empty rules array...",
+        );
+        let defaultBlockTime: Interval = {
+          startTime: "00:00",
+          endTime: "23:59",
+        };
+        const newBlockIntervals: BlockIntervals = {
+          mon: structuredClone(defaultBlockTime),
+          tue: structuredClone(defaultBlockTime),
+          wed: structuredClone(defaultBlockTime),
+          thu: structuredClone(defaultBlockTime),
+          fri: structuredClone(defaultBlockTime),
+          sat: structuredClone(defaultBlockTime),
+          sun: structuredClone(defaultBlockTime),
+        };
+        const newStorageRules = {
+          rules: [],
+          blockIntervals: structuredClone(newBlockIntervals),
+        };
+        setStorageRules(structuredClone(newStorageRules));
+        setBlockIntervals(structuredClone(newBlockIntervals));
+        return;
+      }
+
+      console.log("Storage rules: ", res.timedRules);
+      setStorageRules(structuredClone(res.timedRules));
+      setBlockIntervals(structuredClone(res.timedRules.blockIntervals));
     });
   }, []);
+
+  useEffect(() => {
+    if (
+      JSON.stringify(blockIntervals) !==
+      JSON.stringify(storageRules?.blockIntervals)
+    ) {
+      setHasIntervalsPendingChanges(true);
+      console.log("Has changes to be applied");
+    } else {
+      console.log("No changes");
+      setHasIntervalsPendingChanges(false);
+    }
+  }, [blockIntervals]);
+
+  useEffect(() => {
+    console.log("Updated storage rules: ", storageRules);
+  }, [storageRules]);
 
   return (
     <div className="w-full">
@@ -139,39 +282,42 @@ const Popup = () => {
             </button>
           </div>
           <div className="flex items-center gap-2 flex-wrap mt-2">
-            {currentRules.map((rule, i) => {
-              if (!rule.condition || !rule.condition.urlFilter) return <></>;
-              const url = rule.condition.urlFilter.slice(2);
+            {storageRules &&
+              storageRules.rules &&
+              storageRules.rules.map((rule, i) => {
+                if (!rule.condition || !rule.condition.urlFilter)
+                  return <div>null condition or urlfilter</div>;
+                const url = rule.condition.urlFilter.slice(2);
 
-              return (
-                <div
-                  key={`url-${i}`}
-                  className="py-0.5 px-2 rounded-full bg-white/50 text-black flex items-center gap-1"
-                >
-                  <p className="p-0 m-0">{url}</p>
-                  <button className="" onClick={() => handleRemoveURL(url)}>
-                    <X className="w-3 h-3 p-0 m-0 text-black" />
-                  </button>
-                </div>
-              );
-            })}
+                return (
+                  <div
+                    key={`url-${i}`}
+                    className="py-0.5 px-2 rounded-full bg-white/50 text-black flex items-center gap-1"
+                  >
+                    <p className="p-0 m-0">{url}</p>
+                    <button className="" onClick={() => handleRemoveURL(url)}>
+                      <X className="w-3 h-3 p-0 m-0 text-black" />
+                    </button>
+                  </div>
+                );
+              })}
           </div>
         </div>
         <div className="flex flex-col gap-1">
           <label className="text-md p-0 m-0">Time</label>
           <div className="flex justify-between gap-1 w-full">
-            {DAYS.map((d) => (
+            {WEEKDAYS.map((wd) => (
               <button
-                id={d.id}
-                key={d.id}
+                id={wd}
+                key={wd}
                 type="button"
                 className="rounded-full p-2 bg-white text-black border-none w-8 h-8"
                 style={{
-                  opacity: selected === d.id ? "1" : "0.5",
+                  opacity: selectedWeekDay === wd ? "1" : "0.5",
                 }}
-                onClick={() => setSelected(d.id)}
+                onClick={() => setSelectedWeekDay(wd)}
               >
-                {d.value}
+                {wd[0].toUpperCase()}
               </button>
             ))}
           </div>
@@ -183,8 +329,14 @@ const Popup = () => {
               type="time"
               id="startLockTime"
               className="w-full px-3 py-2 rounded-md text-black h-10"
-              value={lockStartTime}
-              onChange={(e) => setLockStartTime(e.currentTarget.value)}
+              value={
+                blockIntervals
+                  ? blockIntervals[selectedWeekDay].startTime
+                  : "00:00"
+              }
+              onChange={(e) =>
+                handleBlockIntervalsChange("start", e.currentTarget.value)
+              }
             />
           </div>
           <div className="flex flex-col gap-1 flex-1">
@@ -193,8 +345,14 @@ const Popup = () => {
               type="time"
               id="endLockTime"
               className="w-full px-3 py-2 rounded-md text-black h-10"
-              value={lockEndTime}
-              onChange={(e) => setLockEndTime(e.currentTarget.value)}
+              value={
+                blockIntervals
+                  ? blockIntervals[selectedWeekDay].endTime
+                  : "23:59:59"
+              }
+              onChange={(e) =>
+                handleBlockIntervalsChange("end", e.currentTarget.value)
+              }
             />
           </div>
         </div>
@@ -202,8 +360,17 @@ const Popup = () => {
         <button
           type="button"
           className="w-full mt-3 px-3 py-2 rounded-md bg-white text-black"
+          onClick={
+            hasIntervalsPendingChanges
+              ? () => handleUpdateBlockTime()
+              : () => {}
+          }
+          style={{
+            opacity: hasIntervalsPendingChanges ? "1" : "0.5",
+          }}
+          disabled={!hasIntervalsPendingChanges}
         >
-          Save
+          {hasIntervalsPendingChanges ? "Save" : "Up to date"}
         </button>
       </div>
     </div>
