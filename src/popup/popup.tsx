@@ -77,7 +77,6 @@ const Popup = () => {
     } as chrome.declarativeNetRequest.Rule;
 
     const newRules = [...(storageRules?.rules ?? []), rule];
-    console.log("New Rules: ", newRules);
     setLoading(true);
 
     chrome.storage.local
@@ -88,16 +87,9 @@ const Popup = () => {
         },
       })
       .then(() => {
-        console.log(
-          "Succesfully updated storage rules, fetching again to sync...",
-        );
         return fetchStorageRules();
       })
       .then((res) => {
-        console.log(
-          "Got updated status of storage rules after creation: ",
-          res.timedRules,
-        );
         if (res.timedRules) setStorageRules(res.timedRules);
       })
       .catch((err) => {
@@ -206,9 +198,6 @@ const Popup = () => {
     // Fetch storage rules and update state
     fetchStorageRules().then((res) => {
       if (!res || Object.keys(res).length === 0 || !res.timedRules) {
-        console.log(
-          "No rules were found in the storage, setting the default block intervals with empty rules array...",
-        );
         let defaultBlockTime: Interval = {
           startTime: "00:00",
           endTime: "23:59",
@@ -231,7 +220,6 @@ const Popup = () => {
         return;
       }
 
-      console.log("Storage rules: ", res.timedRules);
       setStorageRules(structuredClone(res.timedRules));
       setBlockIntervals(structuredClone(res.timedRules.blockIntervals));
     });
@@ -243,16 +231,10 @@ const Popup = () => {
       JSON.stringify(storageRules?.blockIntervals)
     ) {
       setHasIntervalsPendingChanges(true);
-      console.log("Has changes to be applied");
     } else {
-      console.log("No changes");
       setHasIntervalsPendingChanges(false);
     }
   }, [blockIntervals]);
-
-  useEffect(() => {
-    console.log("Updated storage rules: ", storageRules);
-  }, [storageRules]);
 
   return (
     <div className="w-full">
